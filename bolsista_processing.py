@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import unicodedata
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Iterable
@@ -24,6 +25,46 @@ SHEET_DISCENTE = "Discente"
 SHEET_UNIVERSIDADE = "Universidade Aberta"
 SHEET_ENTREVISTAS = "Entrevistas"
 
+ALIASES_COLUNAS = {
+    COL_PROJETO: (
+        "coordenador e titulo do projeto",
+        "coordenador e título do projeto",
+        "coordenador titulo projeto",
+        "coordenador projeto",
+        "projeto",
+        "projeto escolhido",
+        "projeto pretendido",
+        "titulo do projeto",
+        "título do projeto",
+    ),
+    COL_TIPO_BOLSA: (
+        "tipo de bolsa",
+        "tipo bolsa",
+        "bolsa",
+        "categoria da bolsa",
+        "modalidade da bolsa",
+    ),
+    COL_MOTIVO: (
+        "motivo da desclassificacao",
+        "motivo da desclassificação",
+        "motivo desclassificacao",
+        "motivo desclassificação",
+        "motivo",
+        "desclassificacao",
+        "desclassificação",
+    ),
+    COL_CLASSIFICACAO: (
+        "classificacao",
+        "classificação",
+        "classificacao final",
+        "classificação final",
+        "colocacao",
+        "colocação",
+        "ranking",
+        "ranking final",
+    ),
+}
+
 
 def limpar_nome_arquivo(nome: object, limite: int = 150) -> str:
     texto = re.sub(r"[^a-zA-Z0-9áéíóúàâêôãõçÁÉÍÓÚÀÂÊÔÃÕÇ\s\-_]", "", str(nome))
@@ -37,7 +78,71 @@ def limpar_nome_aba(nome: object) -> str:
     return (texto[:31].rstrip() or "Dados")
 
 
+def normalizar_texto(texto: object) -> str:
+    valor = unicodedata.normalize("NFKD", str(texto))
+    valor = "".join(char for char in valor if not unicodedata.combining(char))
+    valor = valor.lower()
+    valor = re.sub(r"[^a-z0-9]+", " ", valor)
+    return re.sub(r"\s+", " ", valor).strip()
+
+
+def encontrar_coluna(df: pd.DataFrame, coluna_canonica: str) -> str | None:
+    if coluna_canonica in df.columns:
+        return coluna_canonica
+
+    aliases = {normalizar_texto(coluna_canonica)}
+    aliases.update(normalizar_texto(alias) for alias in ALIASES_COLUNAS.get(coluna_canonica, ()))
+    colunas_normalizadas = {col: normalizar_texto(col) for col in df.columns}
+
+    for col, normalizada in colunas_normalizadas.items():
+        if normalizada in aliases:
+            return col
+
+    for col, normalizada in colunas_normalizadas.items():
+        for alias in aliases:
+            palavras = alias.split()
+            if len(palavras) > 1 and all(palavra in normalizada for palavra in palavras):
+                return col
+    return None
+
+
+def normalizar_colunas_importantes(df: pd.DataFrame) -> pd.DataFrame:
+    normalizado = df.copy()
+    renomear = {}
+    for canonica in (COL_PROJETO, COL_TIPO_BOLSA, COL_MOTIVO, COL_CLASSIFICACAO):
+        encontrada = encontrar_coluna(normalizado, canonica)
+        if encontrada and encontrada != canonica and canonica not in normalizado.columns:
+            renomear[encontrada] = canonica
+    if renomear:
+        normalizado = normalizado.rename(columns=renomear)
+    return normalizado
+
+
+def encontrar_coluna_nome(df: pd.DataFrame) -> str | None:
+    for col in df.columns:
+        if normalizar_texto(col).startswith("nome"):
+            return col
+    return encontrar_coluna(df, COL_NOME)
+
+
+def mover_colunas_apos_nome(df: pd.DataFrame, colunas_para_mover: Iterable[str]) -> pd.DataFrame:
+    colunas_existentes = list(df.columns)
+    mover = [col for col in colunas_para_mover if col in colunas_existentes]
+    if not mover:
+        return df
+
+    restantes = [col for col in colunas_existentes if col not in mover]
+    coluna_nome = encontrar_coluna_nome(df)
+    if coluna_nome not in restantes:
+        return df[restantes + mover]
+
+    indice_nome = restantes.index(coluna_nome)
+    nova_ordem = restantes[: indice_nome + 1] + mover + restantes[indice_nome + 1 :]
+    return df[nova_ordem]
+
+
 def validar_colunas_pre_classificacao(df: pd.DataFrame) -> None:
+    df = normalizar_colunas_importantes(df)
     faltantes = [col for col in (COL_PROJETO, COL_TIPO_BOLSA) if col not in df.columns]
     if faltantes:
         raise ValueError("Coluna(s) obrigatória(s) não encontrada(s): " + ", ".join(faltantes))
@@ -93,8 +198,8 @@ def carregar_planilha(arquivo: str | Path) -> pd.DataFrame:
     caminho = Path(arquivo)
     try:
         if caminho.suffix.lower() == ".csv":
-            return pd.read_csv(caminho, encoding="utf-8-sig")
-        return pd.read_excel(caminho)
+            return normalizar_colunas_importantes(pd.read_csv(caminho, encoding="utf-8-sig"))
+        return normalizar_colunas_importantes(pd.read_excel(caminho))
     except PermissionError as exc:
         raise PermissionError(
             f"Sem permissão para abrir '{caminho}'. Feche o arquivo no Excel e tente novamente."
@@ -111,6 +216,7 @@ def classificar_tipo_bolsa(valor: object) -> str | None:
 
 
 def preparar_abas_pre_classificacao(df_projeto: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    df_projeto = normalizar_colunas_importantes(df_projeto)
     validar_colunas_pre_classificacao(df_projeto)
 
     tipos_normalizados = df_projeto[COL_TIPO_BOLSA].map(classificar_tipo_bolsa)
@@ -123,6 +229,9 @@ def preparar_abas_pre_classificacao(df_projeto: pd.DataFrame) -> dict[str, pd.Da
     if COL_MOTIVO not in universidade.columns:
         universidade[COL_MOTIVO] = ""
 
+    discente = mover_colunas_apos_nome(discente, (COL_MOTIVO, COL_CLASSIFICACAO))
+    universidade = mover_colunas_apos_nome(universidade, (COL_MOTIVO,))
+
     return {
         SHEET_DISCENTE: discente,
         SHEET_UNIVERSIDADE: universidade,
@@ -130,6 +239,7 @@ def preparar_abas_pre_classificacao(df_projeto: pd.DataFrame) -> dict[str, pd.Da
 
 
 def exportar_pre_classificacao(df: pd.DataFrame, pasta_saida: str | Path) -> list[Path]:
+    df = normalizar_colunas_importantes(df)
     validar_colunas_pre_classificacao(df)
     destino = Path(pasta_saida)
     destino.mkdir(parents=True, exist_ok=True)
@@ -167,6 +277,7 @@ def excluir_inscricao_por_indice(df: pd.DataFrame, indice: int) -> pd.DataFrame:
 
 
 def detectar_duplicidades(df: pd.DataFrame, criterio: str = "CPF") -> pd.DataFrame:
+    df = normalizar_colunas_importantes(df)
     criterios = {
         "CPF": [COL_CPF],
         "Email": [COL_EMAIL],
@@ -202,6 +313,7 @@ def detectar_duplicidades(df: pd.DataFrame, criterio: str = "CPF") -> pd.DataFra
 
 
 def ordenar_discente_por_classificacao(df: pd.DataFrame) -> pd.DataFrame:
+    df = normalizar_colunas_importantes(df)
     if COL_CLASSIFICACAO not in df.columns:
         return df.copy()
     ordenado = df.copy()
@@ -212,10 +324,11 @@ def ordenar_discente_por_classificacao(df: pd.DataFrame) -> pd.DataFrame:
         na_position="last",
         kind="mergesort",
     )
-    return ordenado.drop(columns=["_ordem_classificacao"])
+    return mover_colunas_apos_nome(ordenado.drop(columns=["_ordem_classificacao"]), (COL_MOTIVO, COL_CLASSIFICACAO))
 
 
 def filtrar_nao_desclassificados(df: pd.DataFrame) -> pd.DataFrame:
+    df = normalizar_colunas_importantes(df)
     if COL_MOTIVO not in df.columns:
         return df.copy()
     motivo = df[COL_MOTIVO].fillna("").astype(str).str.strip()
@@ -251,6 +364,7 @@ def gerar_slots(
 
 
 def montar_tabela_entrevistas(candidatos: pd.DataFrame, slots: Iterable[tuple[date, time]], duracao_minutos: int) -> pd.DataFrame:
+    candidatos = normalizar_colunas_importantes(candidatos)
     linhas = []
     for (_, row), (data_slot, hora_slot) in zip(candidatos.iterrows(), slots):
         linhas.append(
@@ -282,6 +396,7 @@ def processar_pos_classificacao(
         raise PermissionError(
             f"Sem permissão para abrir '{arquivo_professor}'. Feche o arquivo no Excel e tente novamente."
         ) from exc
+    abas = {nome: normalizar_colunas_importantes(df) for nome, df in abas.items()}
     discente = abas.get(SHEET_DISCENTE)
     if discente is None:
         discente = abas.get("Discentes", pd.DataFrame())

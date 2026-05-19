@@ -23,6 +23,8 @@ pip install -r requirements.txt
    - Permite pesquisar, detectar duplicidades e excluir inscrições.
    - Gera uma planilha por `COORDENADOR e TÍTULO  DO PROJETO`.
    - Cada planilha sai com as abas `Discente` e `Universidade Aberta`.
+   - Aceita variações nos nomes das colunas principais, como projeto escolhido, modalidade da bolsa, motivo e ranking final.
+   - As colunas `motivo da desclassificação` e `classificação` ficam logo depois da primeira coluna que começa com `NOME`.
 
 2. **Pós classificação**
    - Carrega a planilha retornada pelo professor.

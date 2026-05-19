@@ -52,6 +52,7 @@ from bolsista_processing import (
     detectar_duplicidades,
     excluir_inscricao_por_indice,
     exportar_pre_classificacao,
+    normalizar_colunas_importantes,
     processar_pos_classificacao,
 )
 
@@ -618,6 +619,8 @@ class SistemaProcessamentoInscrições:
             abas = carregar_planilha(arquivo) if arquivo.lower().endswith(".csv") else pd.read_excel(arquivo, sheet_name=None)
             if not isinstance(abas, dict):
                 abas = {SHEET_UNIVERSIDADE: abas}
+            else:
+                abas = {nome: normalizar_colunas_importantes(df) for nome, df in abas.items()}
             self.dados_entrevistas = abas.get(SHEET_UNIVERSIDADE, pd.DataFrame())
             habilitados = self.dados_entrevistas
             if COL_MOTIVO in habilitados.columns:
